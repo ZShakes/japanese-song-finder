@@ -3,11 +3,20 @@ import { z } from "zod";
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash"];
+const GEMINI_TOTAL_TIMEOUT_MS = 18_000;
+const GEMINI_MODEL_TIMEOUT_MS = 7_000;
 const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
 const SEARCH_CACHE_MAX_ENTRIES = 100;
+const MUSICBRAINZ_PAGE_SIZE = 25;
+const MUSICBRAINZ_SEARCH_TIMEOUT_MS = 4_000;
+const MUSICBRAINZ_MAX_QUEUE_WAIT_MS = 1_500;
+const JIKAN_TOTAL_TIMEOUT_MS = 8_500;
+const JIKAN_REQUEST_TIMEOUT_MS = 3_500;
 
 const searchCache = new Map<string, { expiresAt: number; result: unknown }>();
 const pendingSearches = new Map<string, Promise<unknown>>();
+let musicBrainzRequestQueue = Promise.resolve();
+let lastMusicBrainzRequestAt = 0;
 
 async function cachedSearch<T>(key: string, search: () => Promise<T>): Promise<T> {
   const cached = searchCache.get(key);
@@ -73,9 +82,14 @@ const ResultSchema = z.object({
   songs: z.array(SongSchema),
   animeGroups: z.array(AnimeGroupSchema).optional().default([]),
   notes: z.string().optional().default(""),
+  artistId: z.string().optional(),
+  artistName: z.string().optional(),
+  artistDisambiguation: z.string().optional(),
+  nextOffset: z.number().int().nonnegative().optional(),
 });
 
 const MUSICBRAINZ_URL = "https://musicbrainz.org/ws/2/recording/";
+const MUSICBRAINZ_ARTIST_URL = "https://musicbrainz.org/ws/2/artist/";
 
 type MusicBrainzRecording = {
   id: string;
@@ -86,6 +100,13 @@ type MusicBrainzRecording = {
   score?: number;
 };
 
+type MusicBrainzArtist = {
+  id: string;
+  name: string;
+  disambiguation?: string;
+  score?: number;
+};
+
 function escapeLucene(value: string) {
   return value
     .replace(/[+\-!(){}^"~*?:\\/]/g, "\\$&")
@@ -93,44 +114,118 @@ function escapeLucene(value: string) {
     .replaceAll("]", "\\]");
 }
 
-async function searchMusicBrainz(query: string) {
+function fetchMusicBrainz(url: string, timeoutMs = 8000) {
+  const enqueuedAt = Date.now();
+  const request = musicBrainzRequestQueue.then(async () => {
+    if (Date.now() - enqueuedAt > MUSICBRAINZ_MAX_QUEUE_WAIT_MS) {
+      throw new Error("MusicBrainz request skipped because the service is busy.");
+    }
+    const delay = Math.max(0, 1100 - (Date.now() - lastMusicBrainzRequestAt));
+    if (delay) await wait(delay);
+    lastMusicBrainzRequestAt = Date.now();
+    return fetch(url, {
+      headers: {
+        Accept: "application/json",
+        "User-Agent": `Otomori/0.1.0 (${process.env.OTOMORI_CONTACT ?? "local development"})`,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  });
+  musicBrainzRequestQueue = request.then(
+    () => undefined,
+    () => undefined,
+  );
+  return request;
+}
+
+function mapMusicBrainzRecording(recording: MusicBrainzRecording, fallbackArtist = "") {
+  const credits = (recording["artist-credit"] ?? [])
+    .map((credit) =>
+      typeof credit === "string" ? credit : (credit.name ?? credit.artist?.name ?? ""),
+    )
+    .filter(Boolean);
+  const releaseDate = recording["first-release-date"] ?? recording.date ?? "";
+  return {
+    title: recording.title,
+    titleRomaji: "",
+    artist: credits.join("") || fallbackArtist,
+    anime: "",
+    role: "",
+    year: releaseDate.slice(0, 4),
+    reason: fallbackArtist
+      ? `Listed in MusicBrainz recordings for ${fallbackArtist}.`
+      : `Recording catalog match${recording.score ? ` (search score ${recording.score})` : ""}. Verify the version and spelling before saving.`,
+    source: "musicbrainz" as const,
+    sourceUrl: `https://musicbrainz.org/recording/${recording.id}`,
+  };
+}
+
+async function searchMusicBrainz(query: string, timeoutMs = MUSICBRAINZ_SEARCH_TIMEOUT_MS) {
   const params = new URLSearchParams({
     query: `recording:"${escapeLucene(query)}"`,
     fmt: "json",
     limit: "8",
   });
-  const response = await fetch(`${MUSICBRAINZ_URL}?${params.toString()}`, {
-    headers: {
-      Accept: "application/json",
-      "User-Agent": `Otomori/0.1.0 (${process.env.OTOMORI_CONTACT ?? "local development"})`,
-    },
-    signal: AbortSignal.timeout(8000),
-  });
+  const response = await fetchMusicBrainz(`${MUSICBRAINZ_URL}?${params.toString()}`, timeoutMs);
   if (!response.ok) {
     throw new Error(`MusicBrainz request failed [${response.status}]`);
   }
   const data = (await response.json()) as { recordings?: MusicBrainzRecording[] };
   return (data.recordings ?? [])
-    .map((recording) => {
-      const credits = (recording["artist-credit"] ?? [])
-        .map((credit) =>
-          typeof credit === "string" ? credit : (credit.name ?? credit.artist?.name ?? ""),
-        )
-        .filter(Boolean);
-      const releaseDate = recording["first-release-date"] ?? recording.date ?? "";
-      return {
-        title: recording.title,
-        titleRomaji: "",
-        artist: credits.join(""),
-        anime: "",
-        role: "",
-        year: releaseDate.slice(0, 4),
-        reason: `Recording catalog match${recording.score ? ` (search score ${recording.score})` : ""}. Verify the version and spelling before saving.`,
-        source: "musicbrainz" as const,
-        sourceUrl: `https://musicbrainz.org/recording/${recording.id}`,
-      };
-    })
+    .map((recording) => mapMusicBrainzRecording(recording))
     .filter((song) => song.title && song.artist);
+}
+
+async function searchMusicBrainzArtists(query: string, timeoutMs = MUSICBRAINZ_SEARCH_TIMEOUT_MS) {
+  const params = new URLSearchParams({
+    query: `artist:"${escapeLucene(query)}"`,
+    fmt: "json",
+    limit: "10",
+  });
+  const response = await fetchMusicBrainz(
+    `${MUSICBRAINZ_ARTIST_URL}?${params.toString()}`,
+    timeoutMs,
+  );
+  if (!response.ok) {
+    throw new Error(`MusicBrainz artist search failed [${response.status}]`);
+  }
+  const data = (await response.json()) as { artists?: MusicBrainzArtist[] };
+  return data.artists ?? [];
+}
+
+async function searchMusicBrainzArtistRecordings(
+  artistId: string,
+  offset: number,
+  artistName = "",
+  timeoutMs = 8000,
+) {
+  const params = new URLSearchParams({
+    artist: artistId,
+    fmt: "json",
+    limit: String(MUSICBRAINZ_PAGE_SIZE),
+    offset: String(offset),
+    inc: "artist-credits",
+  });
+  const response = await fetchMusicBrainz(`${MUSICBRAINZ_URL}?${params.toString()}`, timeoutMs);
+  if (!response.ok) {
+    throw new Error(`MusicBrainz artist recordings failed [${response.status}]`);
+  }
+  const data = (await response.json()) as {
+    recordings?: MusicBrainzRecording[];
+    "recording-count"?: number;
+  };
+  const recordings = data.recordings ?? [];
+  const hasMore =
+    typeof data["recording-count"] === "number"
+      ? offset + recordings.length < data["recording-count"]
+      : recordings.length === MUSICBRAINZ_PAGE_SIZE;
+  const nextOffset = hasMore ? offset + recordings.length : undefined;
+  return {
+    songs: recordings
+      .map((recording) => mapMusicBrainzRecording(recording, artistName))
+      .filter((song) => song.title && song.artist),
+    nextOffset,
+  };
 }
 
 type AIMessage = {
@@ -150,8 +245,17 @@ async function callAI(messages: AIMessage[]) {
   }));
 
   let lastError = "No Gemini model responded";
+  let lastRateLimitError: string | undefined;
+  let timedOut = false;
+  const deadline = Date.now() + GEMINI_TOTAL_TIMEOUT_MS;
 
   for (const model of GEMINI_MODELS) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      timedOut = true;
+      break;
+    }
+
     try {
       const res = await fetch(
         `${GEMINI_API_BASE}/${model}:generateContent?key=${encodeURIComponent(key)}`,
@@ -168,35 +272,42 @@ async function callAI(messages: AIMessage[]) {
             generationConfig: {
               responseMimeType: "application/json",
               maxOutputTokens: 2048,
+              thinkingConfig: { thinkingLevel: "LOW" },
             },
           }),
-          signal: AbortSignal.timeout(30000),
+          signal: AbortSignal.timeout(Math.min(GEMINI_MODEL_TIMEOUT_MS, remainingMs)),
         },
       );
 
       if (!res.ok) {
         const body = await res.text();
         lastError = `AI request failed [${res.status}] using ${model}: ${body}`;
-        if (res.status === 429) throw new Error("Rate limit exceeded. Please try again shortly.");
+        if (res.status === 429) {
+          lastRateLimitError = `Gemini returned HTTP 429 using ${model}: ${body.slice(0, 1200)}`;
+          continue;
+        }
         if (res.status === 503 || res.status === 408 || res.status === 404) continue;
         throw new Error(lastError);
       }
 
       return await parseAIResponse(await res.json());
     } catch (error) {
-      if (
-        error instanceof Error &&
-        error.message === "Rate limit exceeded. Please try again shortly."
-      ) {
-        throw error;
-      }
       if (error instanceof Error && /^AI request failed \[4\d\d\]/.test(error.message)) {
         throw error;
+      }
+      if (error instanceof Error && error.name === "TimeoutError") {
+        timedOut = true;
+        lastError = `AI request timed out using ${model}`;
+        continue;
       }
       lastError = error instanceof Error ? error.message : lastError;
     }
   }
 
+  if (lastRateLimitError) throw new Error(lastRateLimitError);
+  if (timedOut) {
+    throw new Error("The AI search timed out. Please try again in a moment.");
+  }
   throw new Error(lastError);
 }
 
@@ -333,10 +444,10 @@ type JikanThemeResponse = {
   };
 };
 
-async function fetchJikan<T>(path: string): Promise<T> {
+async function fetchJikan<T>(path: string, timeoutMs = JIKAN_REQUEST_TIMEOUT_MS): Promise<T> {
   const response = await fetch(`https://api.jikan.moe/v4${path}`, {
     headers: { Accept: "application/json" },
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) {
     throw new Error(`Jikan request failed [${response.status}]`);
@@ -411,9 +522,11 @@ export const searchByAnime = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const query = data.title.trim();
     return cachedSearch(`anime:${normalizeCacheValue(query)}`, async () => {
+      const jikanDeadline = Date.now() + JIKAN_TOTAL_TIMEOUT_MS;
       try {
         const search = await fetchJikan<{ data?: JikanAnime[] }>(
           `/anime?q=${encodeURIComponent(query)}&limit=10&sfw=true`,
+          JIKAN_REQUEST_TIMEOUT_MS,
         );
         const candidates = (search.data ?? []).filter((anime) =>
           isRelatedAnimeResult(anime, query),
@@ -435,10 +548,14 @@ export const searchByAnime = createServerFn({ method: "POST" })
         const animeGroups = [];
         for (const anime of orderedCandidates) {
           // Jikan asks clients to keep request rates low. Fetch theme lists sequentially.
+          if (Date.now() + 400 >= jikanDeadline) break;
           await wait(400);
+          const remainingMs = jikanDeadline - Date.now();
+          if (remainingMs <= 0) break;
           try {
             const themeResponse = await fetchJikan<JikanThemeResponse>(
               `/anime/${anime.mal_id}/themes`,
+              Math.min(JIKAN_REQUEST_TIMEOUT_MS, remainingMs),
             );
             const themes = themeResponse.data;
             const releaseYear = anime.year ?? anime.aired?.from?.slice(0, 4) ?? "";
@@ -530,16 +647,72 @@ export const searchByGame = createServerFn({ method: "POST" })
   });
 
 export const searchByArtist = createServerFn({ method: "POST" })
-  .validator((input: unknown) => z.object({ name: z.string().min(1).max(200) }).parse(input))
+  .validator((input: unknown) => z.object({ name: z.string().trim().min(1).max(200) }).parse(input))
   .handler(async ({ data }) => {
     const query = data.name.trim();
-    return cachedSearch(`artist:${normalizeCacheValue(query)}`, () =>
-      callAI([
+    return cachedSearch(`artist:${normalizeCacheValue(query)}`, async () => {
+      try {
+        const candidates = await searchMusicBrainzArtists(query);
+        const exactMatches = candidates.filter(
+          (artist) => normalizeCacheValue(artist.name) === normalizeCacheValue(query),
+        );
+        const artist =
+          exactMatches.sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0] ??
+          (candidates[0]?.score && candidates[0].score >= 95 ? candidates[0] : undefined);
+
+        if (artist) {
+          const page = await searchMusicBrainzArtistRecordings(
+            artist.id,
+            0,
+            artist.name,
+            MUSICBRAINZ_SEARCH_TIMEOUT_MS,
+          );
+          if (page.songs.length) {
+            return ResultSchema.parse({
+              ...page,
+              artistId: artist.id,
+              artistName: artist.name,
+              artistDisambiguation: artist.disambiguation,
+              notes: `Recordings listed by MusicBrainz for ${artist.name}${artist.disambiguation ? ` (${artist.disambiguation})` : ""}. The catalog may include alternate versions and does not reliably identify lyric language.`,
+            });
+          }
+        }
+      } catch (error) {
+        console.error("MusicBrainz artist search failed:", error);
+      }
+
+      const aiResults = await callAI([
         { role: "system", content: SYSTEM_TEXT },
         {
           role: "user",
           content: `List up to 12 songs you reliably know by the Japanese artist "${query}" (singles, album tracks, notable collaborations, tie-ins). For each, put the album or single name plus any tie-in (e.g. "Album: Vivid Vice — OP of Jujutsu Kaisen") in "role", the release year in "year", and leave "anime" empty unless the song was used as an anime/TV/film tie-in. Aim for breadth without inventing songs.`,
         },
-      ]),
-    );
+      ]);
+      return {
+        ...aiResults,
+        songs: aiResults.songs.map((song) => ({ ...song, source: "ai" as const })),
+        notes:
+          `AI-generated suggestions; MusicBrainz did not return usable recordings for "${query}". ${aiResults.notes ?? ""}`.trim(),
+      };
+    });
   });
+
+export const searchMoreByArtist = createServerFn({ method: "POST" })
+  .validator((input: unknown) =>
+    z
+      .object({
+        artistId: z.string().uuid(),
+        offset: z.number().int().min(0).max(100_000),
+      })
+      .parse(input),
+  )
+  .handler(async ({ data }) =>
+    cachedSearch(`artist-page:${data.artistId}:${data.offset}`, async () => {
+      const page = await searchMusicBrainzArtistRecordings(data.artistId, data.offset);
+      return ResultSchema.parse({
+        ...page,
+        artistId: data.artistId,
+        notes: "More recordings listed by MusicBrainz. Alternate versions may appear separately.",
+      });
+    }),
+  );

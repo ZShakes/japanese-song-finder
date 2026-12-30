@@ -7,6 +7,7 @@ import {
   searchByImage,
   searchByAnime,
   searchByArtist,
+  searchMoreByArtist,
   searchByGame,
 } from "@/lib/song-search.functions";
 
@@ -36,7 +37,15 @@ type AnimeGroup = {
   sourceUrl: string;
   songs: Song[];
 };
-type Result = { songs: Song[]; animeGroups?: AnimeGroup[]; notes?: string };
+type Result = {
+  songs: Song[];
+  animeGroups?: AnimeGroup[];
+  notes?: string;
+  artistId?: string;
+  artistName?: string;
+  artistDisambiguation?: string;
+  nextOffset?: number;
+};
 type Mode = "text" | "image" | "anime" | "artist" | "game";
 
 async function prepareImage(file: File) {
@@ -314,7 +323,12 @@ function Home() {
           </p>
         )}
 
-        {active.data && <Results result={active.data} />}
+        {active.data &&
+          (mode === "artist" ? (
+            <ArtistResults key={artistMut.submittedAt} result={active.data} />
+          ) : (
+            <Results result={active.data} />
+          ))}
 
         {!active.data && !active.isPending && (
           <ExampleChips
@@ -343,6 +357,41 @@ function Home() {
         discovery
       </footer>
     </main>
+  );
+}
+
+function ArtistResults({ result }: { result: Result }) {
+  const searchMoreFn = useServerFn(searchMoreByArtist);
+  const [songs, setSongs] = useState(result.songs);
+  const [nextOffset, setNextOffset] = useState(result.nextOffset);
+  const moreMutation = useMutation<Result, Error, { artistId: string; offset: number }>({
+    mutationFn: ({ artistId, offset }) => searchMoreFn({ data: { artistId, offset } }),
+  });
+
+  const artistId = result.artistId;
+  if (!artistId) return <Results result={result} />;
+
+  return (
+    <>
+      <Results result={{ ...result, songs, nextOffset: undefined }} />
+      {moreMutation.error && (
+        <p className="mt-4 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive-foreground">
+          {moreMutation.error.message}
+        </p>
+      )}
+      {nextOffset !== undefined && (
+        <div className="mt-5 text-center">
+          <button
+            type="button"
+            disabled={moreMutation.isPending}
+            onClick={() => moreMutation.mutate({ artistId, offset: nextOffset })}
+            className="rounded-lg border border-border bg-card/60 px-5 py-2.5 text-sm font-medium text-foreground transition hover:border-primary disabled:opacity-50"
+          >
+            {moreMutation.isPending ? "Loading…" : "Load more recordings"}
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -427,6 +476,12 @@ function Results({ result }: { result: Result }) {
 
   return (
     <section className="mt-10 animate-float-in">
+      {result.artistName && (
+        <p className="mb-3 text-sm text-muted-foreground">
+          MusicBrainz artist: {result.artistName}
+          {result.artistDisambiguation && ` (${result.artistDisambiguation})`}
+        </p>
+      )}
       <h2 className="mb-4 text-sm tracking-[0.25em] text-muted-foreground uppercase">
         {result.songs.length} result{result.songs.length === 1 ? "" : "s"}
       </h2>

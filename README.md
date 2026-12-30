@@ -105,13 +105,15 @@ The Word or lyric search now checks the MusicBrainz recording catalog first. Whe
 
 If the catalog returns no matches (or is temporarily unavailable), the app uses the configured Gemini API to suggest possible songs. These results are labeled **AI suggestion** and are not verified matches. Exact lyric search will require a separate licensed lyrics provider or a lyrics index that the project is permitted to use.
 
+Artist searches now resolve the artist through MusicBrainz and browse recordings in pages of 25, with a **Load more recordings** control. If MusicBrainz cannot find usable recordings, the search falls back to Gemini suggestions. MusicBrainz does not reliably identify lyric language, and its recordings may include alternate versions.
+
 The MusicBrainz integration does not require an API key. The optional `OTOMORI_CONTACT` value in `.env` provides a contact email or project URL for its User-Agent. See [Configure API credentials](#configure-api-credentials) for Gemini setup and key-handling guidance.
 
 ## API usage and response time
 
 Search results are cached in server memory for five minutes (up to 100 recent searches), and simultaneous identical searches share one API request. This reduces repeat API calls and wait time on a warm server instance; the cache is cleared on restart and is not shared between separate instances.
 
-AI responses are capped at 2,048 output tokens. Image uploads are resized to at most 1,024 pixels on the longest side and compressed as JPEG before being sent to Gemini, reducing image payload size. Text and anime searches continue to prefer MusicBrainz and Jikan data over AI-generated suggestions.
+AI responses are capped at 2,048 output tokens, and Gemini model attempts have an 18-second total timeout. Anime searches spend at most 8.5 seconds on Jikan before falling back to Gemini. Image uploads are resized to at most 1,024 pixels on the longest side and compressed as JPEG before being sent to Gemini, reducing image payload size. Text and anime searches continue to prefer MusicBrainz and Jikan data over AI-generated suggestions.
 
 ## Running the Project in VS Code
 

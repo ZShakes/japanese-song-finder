@@ -4,6 +4,8 @@ Otomori is a web app for discovering Japanese songs from a lyric or phrase, an i
 
 ## About
 
+I created this project to try to make searching for Japanese music easier through a simple, interactive web interface.
+
 Search results identify their source so users can distinguish catalog or anime-theme data from AI-generated suggestions.
 
 ## Features

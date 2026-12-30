@@ -1,23 +1,19 @@
 # Japanese Song Finder
 
-A web application for finding and exploring Japanese songs based on user input.
+Otomori is a web app for discovering Japanese songs from a lyric or phrase, an image, an anime, an artist, or a Japanese video game.
 
 ## About
 
-This is a web application designed to help users discover Japanese songs by searching for information about songs, artists, and other relevant details.
-
-I created this project to try to make searching for Japanese music easier through a simple, interactive web interface.
+Search results identify their source so users can distinguish catalog or anime-theme data from AI-generated suggestions.
 
 ## Features
 
-* Search for Japanese songs
-* Browse Japanese music based on user input
-* Find songs and associated artists
-* Interactive web interface
-* Fast development environment powered by Vite
-* Responsive interface for different screen sizes
-* Component-based UI architecture
-* Client-side routing
+* Search by a word, lyric fragment, romanized phrase, theme, or mood.
+* Upload an image for AI-assisted song suggestions.
+* Look up anime openings and endings, grouped by matching release or season.
+* Find songs by artist or Japanese-origin video game.
+* View source links and distinguish MusicBrainz/Jikan data from AI suggestions.
+* Responsive interface with client-side routing.
 
 ## Technologies
 
@@ -25,11 +21,10 @@ The project currently uses:
 
 * **TypeScript** — Application programming language
 * **React / TSX** — User interface
+* **TanStack Start / TanStack Router** — Server functions and application routing
 * **Vite** — Development and build tooling
 * **Bun** — JavaScript runtime and package manager
-* **TanStack Router** — Application routing
-* **CSS** — Styling
-* **shadcn/ui components** — Reusable interface components
+* **Tailwind CSS and shadcn/ui** — Styling and reusable interface components
 
 ### Prerequisites
 
@@ -40,6 +35,17 @@ Before running the project, make sure you have the following installed:
 * [Visual Studio Code](https://code.visualstudio.com/) (recommended)
 
 > **Note:** This project uses Bun. If you are using Windows and the `bun` command is not recognized, Bun needs to be installed and added to your system PATH.
+
+### Configure API credentials
+
+AI-assisted searches require a Gemini API key. Create a `.env` file in the project root and add:
+
+```env
+GEMINI_API_KEY=your-gemini-api-key
+OTOMORI_CONTACT=your-contact-email-or-project-url
+```
+
+`OTOMORI_CONTACT` is optional and is used in the MusicBrainz User-Agent. Keep API keys server-side: do not prefix `GEMINI_API_KEY` with `VITE_`, commit `.env`, or place the key in client-side code. For a hosted deployment, configure these values as server-side environment variables in the hosting provider; changing your local `.env` does not update the deployed app.
 
 ### 1. Clone the repository
 
@@ -97,7 +103,7 @@ The Word or lyric search now checks the MusicBrainz recording catalog first. Whe
 
 If the catalog returns no matches (or is temporarily unavailable), the app uses the configured Gemini API to suggest possible songs. These results are labeled **AI suggestion** and are not verified matches. Exact lyric search will require a separate licensed lyrics provider or a lyrics index that the project is permitted to use.
 
-The MusicBrainz integration does not require an API key. Set `OTOMORI_CONTACT` in your local `.env` to a contact email or project URL for the MusicBrainz User-Agent. The existing AI-assisted features still require `GEMINI_API_KEY` in that file. Do not commit `.env` or share it publicly.
+The MusicBrainz integration does not require an API key. The optional `OTOMORI_CONTACT` value in `.env` provides a contact email or project URL for its User-Agent. See [Configure API credentials](#configure-api-credentials) for Gemini setup and key-handling guidance.
 
 ## Running the Project in VS Code
 
@@ -227,13 +233,11 @@ Potential future improvements include:
 
 * [ ] Expand the Japanese song database
 * [ ] Add more advanced search filters
-* [ ] Search by artist
 * [ ] Search by album
 * [ ] Add song previews
 * [ ] Add links to streaming services
 * [ ] Add song popularity information
 * [ ] Add Japanese/English language support
-* [ ] Improve mobile support
 * [ ] Add user favorites
 * [ ] Add playlists
 * [ ] Add additional music APIs
